@@ -1,5 +1,6 @@
 use crate::config::FighterSpec;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Sender};
 use std::thread::{self, JoinHandle};
@@ -119,7 +120,8 @@ impl FighterHandle {
         }
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit());
+            .stderr(Stdio::inherit())
+            .process_group(0);
 
         let mut child = match cmd.spawn() {
             Ok(c) => c,
@@ -171,8 +173,9 @@ impl FighterHandle {
     pub fn shutdown(&mut self) {
         self.req_tx.take();
         if self.pid > 0 {
-            // Terminate child first so worker threads blocked on stdout read_line unblock immediately.
+            // Kill the entire fighter process group so any grandchild inheriting stdout closes immediately.
             unsafe {
+                kill(-(self.pid as i32), 9);
                 kill(self.pid as i32, 9);
             }
         }
