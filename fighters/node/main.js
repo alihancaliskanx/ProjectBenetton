@@ -1,10 +1,12 @@
 const crypto = require("node:crypto");
 const readline = require("node:readline");
 
+// Short-Range Blinker: alternates 2 normal steps with a 3-cell JUMP leap over obstacles
 const DIRS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
 const PROTO_IDX = [0, 4, 1, 5, 2, 6, 3, 7];
 
 let heading = crypto.randomInt(8);
+let phase = 0;
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 
 rl.on("line", (line) => {
@@ -14,6 +16,10 @@ rl.on("line", (line) => {
     return;
   }
 
+  const x = Number(p[2]);
+  const y = Number(p[3]);
+  const w = Number(p[4]);
+  const h = Number(p[5]);
   const raw = [
     Number(p[6]), Number(p[7]), Number(p[8]), Number(p[9]),
     p.length >= 16 ? Number(p[12]) : 3,
@@ -21,47 +27,25 @@ rl.on("line", (line) => {
     p.length >= 16 ? Number(p[14]) : 3,
     p.length >= 16 ? Number(p[15]) : 3,
   ];
-  const energy = p.length >= 12 ? Number(p[11]) : 0;
 
-  const openCard = raw.slice(0, 4).filter((v) => v === 0 || v === 2).length;
-  if (energy >= 8 && openCard >= 2 && crypto.randomInt(100) < 40) {
-    process.stdout.write("BURST\n");
-    return;
-  }
-
-  const weights = new Array(8).fill(0);
-  let total = 0;
-  for (let d = 0; d < 8; d++) {
-    const cell = raw[PROTO_IDX[d]];
-    if (cell === 3) continue;
-    let wt = cell === 2 ? 32 : cell === 0 ? 24 : 9;
-    const diff = (d - heading + 8) % 8;
-    if (diff === 0) wt += 30;
-    else if (diff === 1 || diff === 7) wt += 14;
-    weights[d] = wt;
-    total += wt;
-  }
-
-  if (total <= 0) {
-    process.stdout.write("STAY\n");
-    return;
-  }
-
-  let pick = crypto.randomInt(total);
-  let chosen = 0;
-  for (let d = 0; d < 8; d++) {
-    if (pick < weights[d]) {
-      chosen = d;
-      break;
+  phase = (phase + 1) % 3;
+  if (phase === 0) {
+    // 3-cell random hop in any in-bounds vector
+    for (let tries = 0; tries < 12; tries++) {
+      const dx = crypto.randomInt(-3, 4);
+      const dy = crypto.randomInt(-3, 4);
+      if (Math.abs(dx) + Math.abs(dy) < 2) continue;
+      if (x + dx >= 0 && x + dx < w && y + dy >= 0 && y + dy < h) {
+        process.stdout.write(`JUMP ${dx} ${dy}\n`);
+        return;
+      }
     }
-    pick -= weights[d];
   }
 
-  heading = chosen;
-  const cell = raw[PROTO_IDX[chosen]];
-  if (energy >= 4 && ((cell === 2 && crypto.randomInt(100) < 52) || crypto.randomInt(100) < 22)) {
-    process.stdout.write(`DASH ${DIRS[chosen]}\n`);
-  } else {
-    process.stdout.write(`${DIRS[chosen]}\n`);
+  if (raw[PROTO_IDX[heading]] === 3 || crypto.randomInt(100) < 35) {
+    const valid = [];
+    for (let d = 0; d < 8; d++) if (raw[PROTO_IDX[d]] !== 3) valid.push(d);
+    if (valid.length > 0) heading = valid[crypto.randomInt(valid.length)];
   }
+  process.stdout.write(`${DIRS[heading]}\n`);
 });

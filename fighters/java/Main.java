@@ -2,14 +2,16 @@ import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.util.concurrent.ThreadLocalRandom;
 
+// Block Stamper: paints tight 2x2 squares then shifts to stamp the next brick
 public class Main {
-    private static final String[] DIRS = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
-    private static final int[] PROTO_IDX = {0, 4, 1, 5, 2, 6, 3, 7};
+    private static final String[] BOX_CYCLE = {"E", "S", "W", "N"};
+    private static final String[] CARD = {"N", "E", "S", "W"};
 
     public static void main(String[] args) throws Exception {
         BufferedReader br = new BufferedReader(new InputStreamReader(System.in));
         ThreadLocalRandom rng = ThreadLocalRandom.current();
-        int heading = rng.nextInt(8);
+        int phase = 0; // 0..3 = stamp 2x2 box, 4..5 = shift 2 cells to next tile
+        int shiftDir = rng.nextInt(4);
         String line;
 
         while ((line = br.readLine()) != null) {
@@ -20,60 +22,55 @@ public class Main {
                 continue;
             }
 
-            int[] raw = {3, 3, 3, 3, 3, 3, 3, 3};
-            for (int i = 0; i < 4; i++) raw[i] = Integer.parseInt(p[6 + i]);
-            if (p.length >= 16) {
-                for (int i = 0; i < 4; i++) raw[4 + i] = Integer.parseInt(p[12 + i]);
-            }
+            int[] nb = {
+                Integer.parseInt(p[6]),
+                Integer.parseInt(p[7]),
+                Integer.parseInt(p[8]),
+                Integer.parseInt(p[9])
+            };
             int energy = p.length >= 12 ? Integer.parseInt(p[11]) : 0;
 
-            int openCard = 0;
-            for (int i = 0; i < 4; i++) {
-                if (raw[i] == 0 || raw[i] == 2) openCard++;
-            }
-            if (energy >= 8 && openCard >= 1 && rng.nextInt(100) < 48) {
+            if (energy >= 8 && phase == 0) {
                 System.out.println("BURST");
                 System.out.flush();
                 continue;
             }
 
-            int[] weights = new int[8];
-            int total = 0;
-            for (int d = 0; d < 8; d++) {
-                int cell = raw[PROTO_IDX[d]];
-                if (cell == 3) continue;
-                int wt = cell == 2 ? 30 : (cell == 0 ? 26 : 9);
-                int diff = (d - heading + 8) % 8;
-                if (diff == 0) wt += 28;
-                else if (diff == 1 || diff == 7) wt += 14;
-                weights[d] = wt;
-                total += wt;
-            }
-
-            if (total <= 0) {
-                System.out.println("STAY");
-                System.out.flush();
-                continue;
-            }
-
-            int pick = rng.nextInt(total);
-            int chosen = 0;
-            for (int d = 0; d < 8; d++) {
-                if (pick < weights[d]) {
-                    chosen = d;
-                    break;
+            String cmd;
+            if (phase < 4) {
+                int dirIdx = (phase == 0) ? 1 : (phase == 1 ? 2 : (phase == 2 ? 3 : 0));
+                if (nb[dirIdx] == 3) {
+                    // Wall blocks box stamp -> shift away into an open cardinal direction
+                    phase = 4;
+                    shiftDir = pickOpen(nb, rng);
+                    cmd = CARD[shiftDir];
+                } else {
+                    cmd = BOX_CYCLE[phase];
+                    phase++;
                 }
-                pick -= weights[d];
+            } else {
+                if (nb[shiftDir] == 3) {
+                    shiftDir = pickOpen(nb, rng);
+                }
+                cmd = CARD[shiftDir];
+                phase++;
+                if (phase >= 6) {
+                    phase = 0;
+                    shiftDir = pickOpen(nb, rng);
+                }
             }
 
-            heading = chosen;
-            int cell = raw[PROTO_IDX[chosen]];
-            if (energy >= 4 && ((cell == 2 && rng.nextInt(100) < 45) || rng.nextInt(100) < 20)) {
-                System.out.println("DASH " + DIRS[chosen]);
-            } else {
-                System.out.println(DIRS[chosen]);
-            }
+            System.out.println(cmd);
             System.out.flush();
         }
+    }
+
+    private static int pickOpen(int[] nb, ThreadLocalRandom rng) {
+        int start = rng.nextInt(4);
+        for (int i = 0; i < 4; i++) {
+            int d = (start + i) % 4;
+            if (nb[d] != 3) return d;
+        }
+        return 0;
     }
 }

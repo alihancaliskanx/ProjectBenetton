@@ -9,13 +9,32 @@ import (
 	"strings"
 )
 
-var dirs = [8]string{"N", "NE", "E", "SE", "S", "SW", "W", "NW"}
-var protoIdx = [8]int{0, 4, 1, 5, 2, 6, 3, 7}
+// Chess Bishop: strictly diagonal (NE, SE, SW, NW) with billiard wall reflections
+func diagName(dx, dy int) string {
+	if dx > 0 && dy < 0 {
+		return "NE"
+	}
+	if dx > 0 && dy > 0 {
+		return "SE"
+	}
+	if dx < 0 && dy > 0 {
+		return "SW"
+	}
+	return "NW"
+}
 
 func main() {
 	scanner := bufio.NewScanner(os.Stdin)
 	writer := bufio.NewWriter(os.Stdout)
-	heading := rand.IntN(8)
+
+	dx := 1
+	if rand.IntN(2) == 0 {
+		dx = -1
+	}
+	dy := 1
+	if rand.IntN(2) == 0 {
+		dy = -1
+	}
 
 	for scanner.Scan() {
 		fields := strings.Fields(scanner.Text())
@@ -25,81 +44,37 @@ func main() {
 			continue
 		}
 
-		raw := [8]int{3, 3, 3, 3, 3, 3, 3, 3}
-		for i := 0; i < 4; i++ {
-			if v, err := strconv.Atoi(fields[6+i]); err == nil {
-				raw[i] = v
-			}
-		}
-		if len(fields) >= 16 {
-			for i := 0; i < 4; i++ {
-				if v, err := strconv.Atoi(fields[12+i]); err == nil {
-					raw[4+i] = v
-				}
-			}
-		}
+		x, _ := strconv.Atoi(fields[2])
+		y, _ := strconv.Atoi(fields[3])
+		w, _ := strconv.Atoi(fields[4])
+		h, _ := strconv.Atoi(fields[5])
 		energy := 0
 		if len(fields) >= 12 {
 			energy, _ = strconv.Atoi(fields[11])
 		}
 
-		openCard := 0
-		for i := 0; i < 4; i++ {
-			if raw[i] == 0 || raw[i] == 2 {
-				openCard++
-			}
+		// Reflect cleanly off canvas walls like a diagonal billiard ball
+		if x+dx < 0 || x+dx >= w {
+			dx = -dx
 		}
-		if energy >= 8 && openCard >= 2 && rand.IntN(100) < 38 {
-			fmt.Fprintln(writer, "BURST")
-			writer.Flush()
-			continue
+		if y+dy < 0 || y+dy >= h {
+			dy = -dy
 		}
 
-		var weights [8]int
-		total := 0
-		for d := 0; d < 8; d++ {
-			cell := raw[protoIdx[d]]
-			if cell == 3 {
-				continue
+		// Occasional random 90-degree diagonal pivot so it covers both parities and regions
+		if rand.IntN(100) < 12 {
+			if rand.IntN(2) == 0 && x-dx >= 0 && x-dx < w {
+				dx = -dx
+			} else if y-dy >= 0 && y-dy < h {
+				dy = -dy
 			}
-			wt := 9
-			if cell == 2 {
-				wt = 30
-			} else if cell == 0 {
-				wt = 25
-			}
-			diff := (d - heading + 8) % 8
-			if diff == 0 {
-				wt += 34
-			} else if diff == 1 || diff == 7 {
-				wt += 14
-			}
-			weights[d] = wt
-			total += wt
 		}
 
-		if total <= 0 {
-			fmt.Fprintln(writer, "STAY")
-			writer.Flush()
-			continue
-		}
-
-		pick := rand.IntN(total)
-		chosen := 0
-		for d := 0; d < 8; d++ {
-			if pick < weights[d] {
-				chosen = d
-				break
-			}
-			pick -= weights[d]
-		}
-
-		heading = chosen
-		cell := raw[protoIdx[chosen]]
-		if energy >= 4 && ((cell == 2 && rand.IntN(100) < 50) || rand.IntN(100) < 22) {
-			fmt.Fprintf(writer, "DASH %s\n", dirs[chosen])
+		dir := diagName(dx, dy)
+		if energy >= 4 && rand.IntN(100) < 35 {
+			fmt.Fprintf(writer, "DASH %s\n", dir)
 		} else {
-			fmt.Fprintln(writer, dirs[chosen])
+			fmt.Fprintln(writer, dir)
 		}
 		writer.Flush()
 	}

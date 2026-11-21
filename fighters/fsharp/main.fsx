@@ -1,14 +1,11 @@
 open System
 
+// Octagon Spinner: rotates smoothly through all 8 compass headings carving rings and loops
 let dirs = [| "N"; "NE"; "E"; "SE"; "S"; "SW"; "W"; "NW" |]
 let protoIdx = [| 0; 4; 1; 5; 2; 6; 3; 7 |]
 let rng = Random.Shared
 
-let rec pickWeighted (weights: int[]) idx rem =
-    if idx >= weights.Length - 1 || rem < weights.[idx] then idx
-    else pickWeighted weights (idx + 1) (rem - weights.[idx])
-
-let rec loop heading =
+let rec loop heading spin stepsLeft =
     match Console.ReadLine() with
     | null -> ()
     | line ->
@@ -16,7 +13,7 @@ let rec loop heading =
         if parts.Length < 11 then
             Console.WriteLine("STAY")
             Console.Out.Flush()
-            loop heading
+            loop heading spin stepsLeft
         else
             let raw =
                 [| for i in 0..7 do
@@ -24,38 +21,25 @@ let rec loop heading =
                     elif parts.Length >= 16 then int parts.[12 + (i - 4)]
                     else 3 |]
             let energy = if parts.Length >= 12 then int parts.[11] else 0
-            let openCard = [0..3] |> List.filter (fun i -> raw.[i] = 0 || raw.[i] = 2) |> List.length
 
-            if energy >= 8 && openCard >= 2 && rng.Next(100) < 42 then
-                Console.WriteLine("BURST")
-                Console.Out.Flush()
-                loop heading
-            else
-                let weights =
-                    [| for d in 0..7 do
-                        let cell = raw.[protoIdx.[d]]
-                        if cell = 3 then 0
-                        else
-                            let baseWt = match cell with | 2 -> 32 | 0 -> 24 | _ -> 9
-                            let diff = (d - heading + 8) % 8
-                            let mom = if diff = 0 then 30 elif diff = 1 || diff = 7 then 15 else 0
-                            baseWt + mom |]
-                let total = Array.sum weights
-                if total <= 0 then
-                    Console.WriteLine("STAY")
-                    Console.Out.Flush()
-                    loop heading
+            let heading', spin', stepsLeft' =
+                if stepsLeft <= 0 || raw.[protoIdx.[heading]] = 3 then
+                    let newSpin = if rng.Next(100) < 15 then -spin else spin
+                    let mutable cand = (heading + newSpin + 8) % 8
+                    let mutable tries = 0
+                    while raw.[protoIdx.[cand]] = 3 && tries < 8 do
+                        cand <- (cand + newSpin + 8) % 8
+                        tries <- tries + 1
+                    cand, newSpin, 2 + rng.Next(2)
                 else
-                    let chosen = pickWeighted weights 0 (rng.Next(total))
-                    let cell = raw.[protoIdx.[chosen]]
-                    let cmd =
-                        if energy >= 4 && ((cell = 2 && rng.Next(100) < 50) || rng.Next(100) < 22) then
-                            "DASH " + dirs.[chosen]
-                        else
-                            dirs.[chosen]
-                    Console.WriteLine(cmd)
-                    Console.Out.Flush()
-                    loop chosen
+                    heading, spin, stepsLeft - 1
 
-loop (rng.Next(8))
+            let cmd =
+                if energy >= 8 && rng.Next(100) < 35 then "BURST"
+                else dirs.[heading']
+            Console.WriteLine(cmd)
+            Console.Out.Flush()
+            loop heading' spin' stepsLeft'
+
+loop (rng.Next(8)) (if rng.Next(2) = 0 then 1 else -1) 2
 exit 0

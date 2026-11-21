@@ -1,8 +1,8 @@
 use std::fs::File;
 use std::io::{self, BufRead, Read, Write};
 
-const DIRS: [&str; 8] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
-const PROTO_IDX: [usize; 8] = [0, 4, 1, 5, 2, 6, 3, 7];
+// Spiral Fortress: expanding clockwise/counter-clockwise square spirals + corner BURSTs
+const DIRS: [&str; 4] = ["N", "E", "S", "W"];
 
 struct OsRng {
     file: Option<File>,
@@ -19,26 +19,20 @@ impl OsRng {
         }
     }
 
-    fn next_u64(&mut self) -> u64 {
-        if let Some(ref mut f) = self.file {
+    fn gen_range(&mut self, upper: usize) -> usize {
+        let val = if let Some(ref mut f) = self.file {
             let mut buf = [0u8; 8];
             if f.read_exact(&mut buf).is_ok() {
-                return u64::from_ne_bytes(buf);
+                u64::from_ne_bytes(buf)
+            } else {
+                self.fallback = self.fallback.wrapping_mul(6364136223846793005).wrapping_add(1);
+                self.fallback
             }
-        }
-        let mut x = self.fallback;
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        self.fallback = x;
-        x
-    }
-
-    fn gen_range(&mut self, upper: usize) -> usize {
-        if upper <= 1 {
-            return 0;
-        }
-        (self.next_u64() as usize) % upper
+        } else {
+            self.fallback = self.fallback.wrapping_mul(6364136223846793005).wrapping_add(1);
+            self.fallback
+        };
+        (val as usize) % upper.max(1)
     }
 }
 
@@ -47,7 +41,12 @@ fn main() {
     let stdout = io::stdout();
     let mut out = io::BufWriter::new(stdout.lock());
     let mut rng = OsRng::new();
-    let mut heading = rng.gen_range(8);
+
+    let mut heading = rng.gen_range(4);
+    let mut turn_step: usize = if rng.gen_range(2) == 0 { 1 } else { 3 };
+    let mut leg_len: usize = 2;
+    let mut leg_step: usize = 0;
+    let mut legs_done: usize = 0;
 
     for line in stdin.lock().lines().map_while(Result::ok) {
         let parts: Vec<&str> = line.split_whitespace().collect();
@@ -57,69 +56,50 @@ fn main() {
             continue;
         }
 
-        let mut raw = [3u8; 8];
-        for i in 0..4 {
-            raw[i] = parts[6 + i].parse().unwrap_or(3);
-        }
-        if parts.len() >= 16 {
-            for i in 0..4 {
-                raw[4 + i] = parts[12 + i].parse().unwrap_or(3);
-            }
-        }
+        let nb: [u8; 4] = [
+            parts[6].parse().unwrap_or(3),
+            parts[7].parse().unwrap_or(3),
+            parts[8].parse().unwrap_or(3),
+            parts[9].parse().unwrap_or(3),
+        ];
         let energy: u8 = parts.get(11).and_then(|s| s.parse().ok()).unwrap_or(0);
 
-        let open_card = (0..4).filter(|&i| raw[i] == 0 || raw[i] == 2).count();
-        if energy >= 8 && open_card >= 2 && rng.gen_range(100) < 42 {
-            let _ = writeln!(out, "BURST");
-            let _ = out.flush();
-            continue;
-        }
-
-        let mut weights = [0usize; 8];
-        let mut total = 0usize;
-        for d in 0..8 {
-            let cell = raw[PROTO_IDX[d]];
-            if cell == 3 {
+        if leg_step >= leg_len {
+            heading = (heading + turn_step) % 4;
+            leg_step = 0;
+            legs_done += 1;
+            if legs_done % 2 == 0 {
+                leg_len += 1;
+                if leg_len > 10 {
+                    // Start a fresh spiral with randomized spin
+                    leg_len = 2;
+                    turn_step = if rng.gen_range(2) == 0 { 1 } else { 3 };
+                }
+            }
+            if energy >= 8 {
+                let _ = writeln!(out, "BURST");
+                let _ = out.flush();
                 continue;
             }
-            let mut wt = match cell {
-                2 => 34,
-                0 => 24,
-                _ => 9,
-            };
-            let diff = (d + 8 - heading) % 8;
-            if diff == 0 {
-                wt += 30;
-            } else if diff == 1 || diff == 7 {
-                wt += 15;
+        }
+
+        if nb[heading] == 3 {
+            // Reset spiral cleanly away from wall
+            leg_len = 2 + rng.gen_range(3);
+            leg_step = 0;
+            turn_step = if rng.gen_range(2) == 0 { 1 } else { 3 };
+            let start = rng.gen_range(4);
+            for i in 0..4 {
+                let cand = (start + i) % 4;
+                if nb[cand] != 3 {
+                    heading = cand;
+                    break;
+                }
             }
-            weights[d] = wt;
-            total += wt;
         }
 
-        if total == 0 {
-            let _ = writeln!(out, "STAY");
-            let _ = out.flush();
-            continue;
-        }
-
-        let mut pick = rng.gen_range(total);
-        let mut chosen = 0;
-        for d in 0..8 {
-            if pick < weights[d] {
-                chosen = d;
-                break;
-            }
-            pick -= weights[d];
-        }
-
-        heading = chosen;
-        let cell = raw[PROTO_IDX[chosen]];
-        if energy >= 4 && ((cell == 2 && rng.gen_range(100) < 50) || rng.gen_range(100) < 22) {
-            let _ = writeln!(out, "DASH {}", DIRS[chosen]);
-        } else {
-            let _ = writeln!(out, "{}", DIRS[chosen]);
-        }
+        leg_step += 1;
+        let _ = writeln!(out, "{}", DIRS[heading]);
         let _ = out.flush();
     }
 }

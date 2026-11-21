@@ -1,37 +1,28 @@
-; x86_64 Linux NASM fighter - Hardware RDRAND full-map roamer (pure syscalls)
+; x86_64 Linux NASM fighter - Laser Rook (cardinal N/E/S/W, 90-degree turns via RDRAND)
 default rel
 
 section .data
-    ; Fixed 4-byte stride strings for 8 directions
-    dir_table:
-        db "N", 10, 0, 0
-        db "E", 10, 0, 0
-        db "S", 10, 0, 0
-        db "W", 10, 0, 0
-        db "NE", 10, 0
-        db "SE", 10, 0
-        db "SW", 10, 0
-        db "NW", 10, 0
-    dir_lens db 2, 2, 2, 2, 3, 3, 3, 3
+    dir_chars db "NESW"
+    out_buf   db "E", 10
 
 section .bss
     line_buf  resb 256
-    neighbors resb 8
+    neighbors resb 4
 
 section .text
     global _start
 
 _start:
     call .gen_rand
-    and rax, 7
-    mov r12, rax                ; initial random heading (0..7)
+    and rax, 3
+    mov r12, rax                ; cardinal heading: 0=N, 1=E, 2=S, 3=W
 
 .next_line:
     xor rbx, rbx
 
 .read_byte:
     mov rax, 0                  ; sys_read
-    mov rdi, 0                  ; stdin
+    mov rdi, 0
     lea rsi, [line_buf + rbx]
     mov rdx, 1
     syscall
@@ -40,7 +31,7 @@ _start:
     jle .exit_ok
 
     movzx ecx, byte [line_buf + rbx]
-    cmp cl, 10                  ; '\n'
+    cmp cl, 10
     je .parse_line
 
     inc rbx
@@ -50,10 +41,8 @@ _start:
 .parse_line:
     mov byte [line_buf + rbx], 0
     lea rsi, [line_buf]
-    xor r8, r8                  ; token index
-
+    xor r8, r8
     mov dword [neighbors], 0x33333333
-    mov dword [neighbors + 4], 0x33333333
 
 .scan_tokens:
     movzx eax, byte [rsi]
@@ -73,14 +62,6 @@ _start:
     je .tok2
     cmp r8, 9
     je .tok3
-    cmp r8, 12
-    je .tok4
-    cmp r8, 13
-    je .tok5
-    cmp r8, 14
-    je .tok6
-    cmp r8, 15
-    je .tok7
     jmp .skip_token
 
 .tok0: mov [neighbors + 0], al
@@ -90,14 +71,6 @@ _start:
 .tok2: mov [neighbors + 2], al
        jmp .skip_token
 .tok3: mov [neighbors + 3], al
-       jmp .skip_token
-.tok4: mov [neighbors + 4], al
-       jmp .skip_token
-.tok5: mov [neighbors + 5], al
-       jmp .skip_token
-.tok6: mov [neighbors + 6], al
-       jmp .skip_token
-.tok7: mov [neighbors + 7], al
        jmp .skip_token
 
 .skip_token:
@@ -115,80 +88,74 @@ _start:
     jmp .scan_tokens
 
 .decide:
-    ; Keep straight ray ~70% of the time if not blocked by a wall
+    ; Stay straight ~88% of the time unless hitting a wall
     movzx eax, byte [neighbors + r12]
     cmp al, '3'
-    je .pick_random
+    je .turn_90
 
     call .gen_rand
     xor rdx, rdx
-    mov rcx, 10
+    mov rcx, 100
     div rcx
-    cmp rdx, 7
+    cmp rdx, 88
     jl .emit_dir
 
-.pick_random:
-    ; Hardware-random starting offset into 8 directions, prefer open/enemy first
+.turn_90:
+    ; Pick 90-degree left (+3) or right (+1) via hardware RDRAND
     call .gen_rand
-    and rax, 7
-    mov r9, rax
+    test rax, 1
+    jz .try_right
+    mov r9, 3                   ; left first
+    mov r10, 1                  ; right second
+    jmp .check_turns
+.try_right:
+    mov r9, 1
+    mov r10, 3
 
-    xor rcx, rcx
-.search_open:
-    cmp rcx, 8
-    jge .search_any
-    mov rax, r9
-    add rax, rcx
-    and rax, 7
-    movzx edx, byte [neighbors + rax]
-    cmp dl, '2'
-    je .set_heading
-    cmp dl, '0'
-    je .set_heading
-    inc rcx
-    jmp .search_open
+.check_turns:
+    mov rax, r12
+    add rax, r9
+    and rax, 3
+    cmp byte [neighbors + rax], '3'
+    jne .set_dir
 
-.search_any:
-    xor rcx, rcx
-.search_any_loop:
-    cmp rcx, 8
-    jge .emit_dir
-    mov rax, r9
-    add rax, rcx
-    and rax, 7
-    movzx edx, byte [neighbors + rax]
-    cmp dl, '3'
-    jne .set_heading
-    inc rcx
-    jmp .search_any_loop
+    mov rax, r12
+    add rax, r10
+    and rax, 3
+    cmp byte [neighbors + rax], '3'
+    jne .set_dir
 
-.set_heading:
+    ; Only reverse if cornered on both 90-degree sides
+    mov rax, r12
+    add rax, 2
+    and rax, 3
+
+.set_dir:
     mov r12, rax
 
 .emit_dir:
-    lea rsi, [dir_table]
-    mov rax, r12
-    shl rax, 2
-    add rsi, rax
-    lea rbx, [dir_lens]
-    movzx rdx, byte [rbx + r12]
+    lea rsi, [dir_chars]
+    mov al, [rsi + r12]
+    mov [out_buf], al
 
     mov rax, 1                  ; sys_write
-    mov rdi, 1                  ; stdout
+    mov rdi, 1
+    lea rsi, [out_buf]
+    mov rdx, 2
     syscall
 
     jmp .next_line
 
 .gen_rand:
     rdrand rax
-    jc .rand_done
+    jc .rand_ok
     rdtsc
     shl rdx, 32
     or rax, rdx
-.rand_done:
+.rand_ok:
     ret
 
 .exit_ok:
-    mov rax, 60                 ; sys_exit
+    mov rax, 60
     xor rdi, rdi
     syscall

@@ -1,3 +1,4 @@
+// Enemy Hunter: locks aggressively onto adjacent enemies (2) and DASHes through them
 const DIRS: readonly string[] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
 const PROTO_IDX: readonly number[] = [0, 4, 1, 5, 2, 6, 3, 7];
 
@@ -27,41 +28,30 @@ function decide(line: string): string {
   ];
   const energy = p.length >= 12 ? Number(p[11]) : 0;
 
-  let openCard = 0;
-  for (let i = 0; i < 4; i++) if (raw[i] === 0 || raw[i] === 2) openCard++;
-  if (energy >= 8 && openCard >= 2 && randInt(100) < 40) return "BURST";
-
-  const weights = new Array<number>(8).fill(0);
-  let total = 0;
+  const enemies: number[] = [];
+  const empties: number[] = [];
+  const valid: number[] = [];
   for (let d = 0; d < 8; d++) {
     const cell = raw[PROTO_IDX[d]];
     if (cell === 3) continue;
-    let wt = cell === 2 ? 32 : cell === 0 ? 26 : 9;
-    const diff = (d - heading + 8) % 8;
-    if (diff === 0) wt += 30;
-    else if (diff === 1 || diff === 7) wt += 14;
-    weights[d] = wt;
-    total += wt;
+    valid.push(d);
+    if (cell === 2) enemies.push(d);
+    else if (cell === 0) empties.push(d);
   }
 
-  if (total <= 0) return "STAY";
-
-  let pick = randInt(total);
-  let chosen = 0;
-  for (let d = 0; d < 8; d++) {
-    if (pick < weights[d]) {
-      chosen = d;
-      break;
-    }
-    pick -= weights[d];
+  if (enemies.length >= 2 && energy >= 8) return "BURST";
+  if (enemies.length > 0) {
+    heading = enemies[randInt(enemies.length)];
+    return energy >= 4 ? `DASH ${DIRS[heading]}` : DIRS[heading];
   }
-
-  heading = chosen;
-  const cell = raw[PROTO_IDX[chosen]];
-  if (energy >= 4 && ((cell === 2 && randInt(100) < 50) || randInt(100) < 22)) {
-    return `DASH ${DIRS[chosen]}`;
+  if (empties.length > 0 && randInt(100) < 75) {
+    heading = empties[randInt(empties.length)];
+    return DIRS[heading];
   }
-  return DIRS[chosen];
+  if (raw[PROTO_IDX[heading]] === 3 || randInt(100) < 25) {
+    if (valid.length > 0) heading = valid[randInt(valid.length)];
+  }
+  return DIRS[heading];
 }
 
 let buffer = "";
