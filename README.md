@@ -20,14 +20,14 @@ Neighbor values: `0` empty, `1` own color, `2` enemy color, `3` canvas border.
 
 Each fighter responds on `stdout` with a direction (`N`, `E`, `S`, `W`, `NE`, `NW`, `SE`, `SW`, `STAY`), `DASH <dir>` (costs 4 energy, moves 2 cells), or `BURST` (costs 8 energy, paints a 5-cell cross).
 
-## Active Fighter Roster (24 Concurrent Languages)
+## Active Fighter Roster (22 Concurrent Languages)
 
-Alongside the Rust orchestrator, QML desktop UI, SQLite live telemetry process, and Make build layer, 24 distinct languages run simultaneously as fighter processes:
+Alongside the Rust orchestrator, QML desktop UI, SQLite live telemetry process, and Make build layer, 22 distinct languages run simultaneously as fighter processes, each driven by its own native random generator where available:
 
-- **Compiled / Native**: `x86_64 Assembly (NASM)`, `C`, `C++`, `Rust`, `Go`
+- **Compiled / Native**: `x86_64 Assembly (NASM / rdrand)`, `C`, `C++`, `Rust`, `Go`
 - **Managed / VM**: `Java`, `C# (Mono)`, `F# (.NET)`
 - **Scripting / Functional / Data**: `Python`, `JavaScript (Node)`, `TypeScript (Deno)`, `Ruby`, `Perl`, `PHP`, `LuaJIT`, `Scheme (Guile)`, `R`, `Tcl`
-- **Shell & Unix Stream**: `Bash`, `Zsh`, `POSIX sh`, `AWK (gawk)`, `sed`, `jq`
+- **Shell & Unix Stream**: `Shell (Bash)`, `AWK (gawk)`, `sed`, `jq`
 
 ## Build and Run
 

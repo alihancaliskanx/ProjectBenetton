@@ -1,13 +1,10 @@
 $stdout.sync = true
 
-DIRS = %w[N E S W NE SE SW NW].freeze
-DX = [0, 1, 0, -1, 1, 1, -1, -1].freeze
-DY = [-1, 0, 1, 0, -1, 1, 1, -1].freeze
+DIRS = %w[N NE E SE S SW W NW].freeze
+PROTO_IDX = [0, 4, 1, 5, 2, 6, 3, 7].freeze
 
-heading = 7
-tx = -1
-ty = -1
-last_retarget = -100
+rng = Random.new
+heading = rng.rand(8)
 
 $stdin.each_line do |line|
   p = line.split
@@ -16,66 +13,53 @@ $stdin.each_line do |line|
     next
   end
 
-  tick = p[1].to_i
-  x = p[2].to_i
-  y = p[3].to_i
-  w = p[4].to_i
-  h = p[5].to_i
-  nb = [p[6].to_i, p[7].to_i, p[8].to_i, p[9].to_i]
-  seed = p[10].to_i
-  energy = p.length >= 12 ? p[11].to_i : 0
+  raw = [p[6].to_i, p[7].to_i, p[8].to_i, p[9].to_i]
   if p.length >= 16
-    4.times { |i| nb << p[12 + i].to_i }
+    4.times { |i| raw << p[12 + i].to_i }
   else
-    4.times { nb << 3 }
+    4.times { raw << 3 }
   end
+  energy = p.length >= 12 ? p[11].to_i : 0
 
-  mx = [3, w / 5].max
-  my = [3, h / 5].max
-  if tx < 0 || (tick - last_retarget) >= 24 || (x - tx).abs + (y - ty).abs <= 3
-    tx = mx + ((seed * 67 + tick * 31) % [1, w - 2 * mx].max)
-    ty = my + ((seed * 41 + tick * 19) % [1, h - 2 * my].max)
-    last_retarget = tick
-  end
-
-  open_card = nb[0, 4].count { |v| v == 0 || v == 2 }
-  if energy >= 8 && open_card >= 2
+  open_card = raw[0, 4].count { |v| v == 0 || v == 2 }
+  if energy >= 8 && open_card >= 2 && rng.rand(100) < 38
     puts "BURST"
     next
   end
 
-  near_edge = x <= 2 || x >= w - 3 || y <= 2 || y >= h - 3
-  cur_dist = (tx - x).abs + (ty - y).abs
-  best_d = nil
-  best_score = -1_000_000
-
+  weights = Array.new(8, 0)
+  total = 0
   8.times do |d|
-    next if nb[d] == 3
-    nx = x + DX[d]
-    ny = y + DY[d]
-    next if nx < 0 || ny < 0 || nx >= w || ny >= h
-
-    score = d >= 4 ? 14 : 0
-    score += nb[d] == 2 ? 62 : (nb[d] == 0 ? 46 : 5)
-    score += (cur_dist - ((tx - nx).abs + (ty - ny).abs)) * (near_edge ? 44 : 26)
-    score -= 55 if nx <= 2 || nx >= w - 3 || ny <= 2 || ny >= h - 3
-    score += 12 if d == heading
-    score += (seed + d * 17) % 9
-
-    if score > best_score
-      best_score = score
-      best_d = d
-    end
+    cell = raw[PROTO_IDX[d]]
+    next if cell == 3
+    wt = cell == 2 ? 32 : (cell == 0 ? 24 : 9)
+    diff = (d - heading) % 8
+    wt += 30 if diff == 0
+    wt += 14 if diff == 1 || diff == 7
+    weights[d] = wt
+    total += wt
   end
 
-  if best_d
-    heading = best_d
-    if energy >= 4 && (nb[best_d] == 2 || near_edge || (seed % 5 == 0))
-      puts "DASH #{DIRS[best_d]}"
-    else
-      puts DIRS[best_d]
-    end
-  else
+  if total <= 0
     puts "STAY"
+    next
+  end
+
+  pick = rng.rand(total)
+  chosen = 0
+  8.times do |d|
+    if pick < weights[d]
+      chosen = d
+      break
+    end
+    pick -= weights[d]
+  end
+
+  heading = chosen
+  cell = raw[PROTO_IDX[chosen]]
+  if energy >= 4 && ((cell == 2 && rng.rand(100) < 55) || rng.rand(100) < 28)
+    puts "DASH #{DIRS[chosen]}"
+  else
+    puts DIRS[chosen]
   end
 end

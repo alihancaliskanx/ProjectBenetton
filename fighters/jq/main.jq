@@ -1,18 +1,12 @@
-def iabs: if . < 0 then -. else . end;
-
-def dirs: ["N", "E", "S", "W", "NE", "SE", "SW", "NW"];
-def dx:   [0, 1, 0, -1, 1, 1, -1, -1];
-def dy:   [-1, 0, 1, 0, -1, 1, 1, -1];
+# Pure jq streaming fighter (no built-in RNG; uses engine <seed> + tick hash for full-map roaming)
+def dirs:      ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+def proto_idx: [0, 4, 1, 5, 2, 6, 3, 7];
 
 (split(" ") | map(select(length > 0))) as $p |
 if ($p | length) < 11 then
   "STAY"
 else
   ($p[1] | tonumber) as $tick |
-  ($p[2] | tonumber) as $x |
-  ($p[3] | tonumber) as $y |
-  ($p[4] | tonumber) as $w |
-  ($p[5] | tonumber) as $h |
   ($p[10] | tonumber) as $seed |
   (if ($p | length) >= 12 then ($p[11] | tonumber) else 0 end) as $energy |
   (
@@ -20,39 +14,41 @@ else
     (if ($p | length) >= 16 then
       [ ($p[12]|tonumber), ($p[13]|tonumber), ($p[14]|tonumber), ($p[15]|tonumber) ]
      else [3, 3, 3, 3] end)
-  ) as $nb |
-  (([ $nb[0], $nb[1], $nb[2], $nb[3] ] | map(select(. == 0 or . == 2)) | length)) as $open |
-  if $energy >= 8 and $open >= 2 then
+  ) as $raw |
+  (([ $raw[0], $raw[1], $raw[2], $raw[3] ] | map(select(. == 0 or . == 2)) | length)) as $open |
+  ((($seed * 1103515245 + $tick * 12345) % 2147483647) | if . < 0 then -. else . end) as $h |
+  if $energy >= 8 and $open >= 2 and (($h % 100) < 40) then
     "BURST"
   else
-    ((($w / 5) | floor) | if . < 3 then 3 else . end) as $mx |
-    ((($h / 5) | floor) | if . < 3 then 3 else . end) as $my |
-    (($tick / 28) | floor) as $epoch |
-    ($mx + ((($epoch * 37 + 19) * 53) % ([$w - 2 * $mx, 1] | max))) as $tx |
-    ($my + ((($epoch * 29 + 11) * 41) % ([$h - 2 * $my, 1] | max))) as $ty |
-    ($x <= 2 or $x >= ($w - 3) or $y <= 2 or $y >= ($h - 3)) as $near |
-    ((($tx - $x) | iabs) + (($ty - $y) | iabs)) as $cur |
-    (
-      [ range(0; 8) as $d |
-        select($nb[$d] != 3) |
-        ($x + dx[$d]) as $nx |
-        ($y + dy[$d]) as $ny |
-        select($nx >= 0 and $ny >= 0 and $nx < $w and $ny < $h) |
-        (
-          (if $nb[$d] == 2 then 64 elif $nb[$d] == 0 then 46 else 6 end) +
-          (($cur - ((($tx - $nx) | iabs) + (($ty - $ny) | iabs))) * (if $near then 44 else 26 end)) +
-          (if ($nx <= 2 or $nx >= ($w - 3) or $ny <= 2 or $ny >= ($h - 3)) then -55 else 0 end) +
-          (($seed + $d * 17) % 7)
-        ) as $sc |
-        { d: $d, sc: $sc }
-      ] | max_by(.sc)
-    ) as $best |
-    if $best == null then
+    # Persist a smooth heading window every ~6 ticks across all 8 directions
+    (((($tick / 6) | floor) * 7 + ($seed % 3)) % 8) as $heading |
+    [ range(0; 8) as $d |
+      ($raw[proto_idx[$d]]) as $cell |
+      select($cell != 3) |
+      (
+        (if $cell == 2 then 32 elif $cell == 0 then 24 else 9 end) +
+        ((($d - $heading + 8) % 8) | if . == 0 then 26 elif . == 1 or . == 7 then 12 else 0 end)
+      ) as $wt |
+      { d: $d, wt: $wt, cell: $cell }
+    ] as $cands |
+    if ($cands | length) == 0 then
       "STAY"
-    elif $energy >= 4 and ($nb[$best.d] == 2 or $near) then
-      "DASH " + dirs[$best.d]
     else
-      dirs[$best.d]
+      ($cands | map(.wt) | add) as $total |
+      ($h % $total) as $pick |
+      (
+        reduce $cands[] as $c ({ acc: 0, chosen: null };
+          if .chosen != null then .
+          elif ($pick < (.acc + $c.wt)) then { acc: (.acc + $c.wt), chosen: $c }
+          else { acc: (.acc + $c.wt), chosen: null }
+          end
+        ) | .chosen
+      ) as $sel |
+      if $energy >= 4 and (($sel.cell == 2 and (($h % 100) < 50)) or (($h % 100) < 22)) then
+        "DASH " + dirs[$sel.d]
+      else
+        dirs[$sel.d]
+      end
     end
   end
 end
