@@ -1,10 +1,11 @@
+# Pendulum Lawnmower: sweeps horizontally, drops 2 rows, and sweeps back like a scanline
 fconfigure stdout -buffering line
 expr {srand([clock microseconds] ^ ([pid] * 2654435761))}
 
-set DIRS      {N NE E SE S SW W NW}
-set PROTO_IDX {0 4 1 5 2 6 3 7}
-
-set heading [expr {int(rand() * 8)}]
+set horiz [expr {rand() < 0.5 ? "E" : "W"}]
+set vert  [expr {rand() < 0.5 ? "S" : "N"}]
+set sweep_left [expr {8 + int(rand() * 10)}]
+set shift_left 0
 
 while {[gets stdin line] >= 0} {
     set p [regexp -all -inline {\S+} $line]
@@ -14,67 +15,36 @@ while {[gets stdin line] >= 0} {
         continue
     }
 
-    set raw [list [lindex $p 6] [lindex $p 7] [lindex $p 8] [lindex $p 9]]
-    if {[llength $p] >= 16} {
-        lappend raw [lindex $p 12] [lindex $p 13] [lindex $p 14] [lindex $p 15]
-    } else {
-        lappend raw 3 3 3 3
-    }
-    set energy [expr {[llength $p] >= 12 ? [lindex $p 11] : 0}]
+    set nbN [lindex $p 6]
+    set nbE [lindex $p 7]
+    set nbS [lindex $p 8]
+    set nbW [lindex $p 9]
 
-    set open_card 0
-    for {set i 0} {$i < 4} {incr i} {
-        set v [lindex $raw $i]
-        if {$v == 0 || $v == 2} { incr open_card }
-    }
-    if {$energy >= 8 && $open_card >= 2 && rand() < 0.40} {
-        puts "BURST"
+    if {$shift_left > 0} {
+        if {($vert eq "S" && $nbS == 3) || ($vert eq "N" && $nbN == 3)} {
+            set vert [expr {$vert eq "S" ? "N" : "S"}]
+        }
+        incr shift_left -1
+        puts $vert
         flush stdout
         continue
     }
 
-    set weights {}
-    set total 0
-    for {set d 0} {$d < 8} {incr d} {
-        set cell [lindex $raw [lindex $PROTO_IDX $d]]
-        if {$cell == 3} {
-            lappend weights 0
-            continue
+    set hit_wall [expr {($horiz eq "E" && $nbE == 3) || ($horiz eq "W" && $nbW == 3)}]
+    if {$hit_wall || $sweep_left <= 0} {
+        set horiz [expr {$horiz eq "E" ? "W" : "E"}]
+        set sweep_left [expr {8 + int(rand() * 10)}]
+        set shift_left 2
+        if {($vert eq "S" && $nbS == 3) || ($vert eq "N" && $nbN == 3)} {
+            set vert [expr {$vert eq "S" ? "N" : "S"}]
         }
-        set wt [expr {$cell == 2 ? 32 : ($cell == 0 ? 24 : 9)}]
-        set diff [expr {($d - $heading + 8) % 8}]
-        if {$diff == 0} {
-            incr wt 30
-        } elseif {$diff == 1 || $diff == 7} {
-            incr wt 14
-        }
-        lappend weights $wt
-        incr total $wt
-    }
-
-    if {$total <= 0} {
-        puts "STAY"
+        incr shift_left -1
+        puts $vert
         flush stdout
         continue
     }
 
-    set pick [expr {int(rand() * $total)}]
-    set chosen 0
-    for {set d 0} {$d < 8} {incr d} {
-        set wt [lindex $weights $d]
-        if {$pick < $wt} {
-            set chosen $d
-            break
-        }
-        incr pick -$wt
-    }
-
-    set heading $chosen
-    set cell [lindex $raw [lindex $PROTO_IDX $chosen]]
-    if {$energy >= 4 && (($cell == 2 && rand() < 0.50) || rand() < 0.22)} {
-        puts "DASH [lindex $DIRS $chosen]"
-    } else {
-        puts [lindex $DIRS $chosen]
-    }
+    incr sweep_left -1
+    puts $horiz
     flush stdout
 }

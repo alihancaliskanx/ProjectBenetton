@@ -1,10 +1,15 @@
 $stdout.sync = true
 
-DIRS = %w[N NE E SE S SW W NW].freeze
-PROTO_IDX = [0, 4, 1, 5, 2, 6, 3, 7].freeze
-
+# Billiard Ricochet: flies straight along an 8-way vector and reflects cleanly off walls
 rng = Random.new
-heading = rng.rand(8)
+
+VECS = [[0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1]].freeze
+NAMES = {
+  [0, -1] => "N", [1, -1] => "NE", [1, 0] => "E", [1, 1] => "SE",
+  [0, 1] => "S", [-1, 1] => "SW", [-1, 0] => "W", [-1, -1] => "NW"
+}.freeze
+
+vx, vy = VECS[rng.rand(VECS.length)]
 
 $stdin.each_line do |line|
   p = line.split
@@ -13,53 +18,35 @@ $stdin.each_line do |line|
     next
   end
 
-  raw = [p[6].to_i, p[7].to_i, p[8].to_i, p[9].to_i]
-  if p.length >= 16
-    4.times { |i| raw << p[12 + i].to_i }
-  else
-    4.times { raw << 3 }
-  end
+  x = p[2].to_i
+  y = p[3].to_i
+  w = p[4].to_i
+  h = p[5].to_i
   energy = p.length >= 12 ? p[11].to_i : 0
 
-  open_card = raw[0, 4].count { |v| v == 0 || v == 2 }
-  if energy >= 8 && open_card >= 2 && rng.rand(100) < 38
-    puts "BURST"
-    next
+  bounced = false
+  if x + vx < 0 || x + vx >= w
+    vx = -vx
+    vy = rng.rand(2) == 0 ? 1 : -1 if vy == 0
+    bounced = true
+  end
+  if y + vy < 0 || y + vy >= h
+    vy = -vy
+    vx = rng.rand(2) == 0 ? 1 : -1 if vx == 0
+    bounced = true
   end
 
-  weights = Array.new(8, 0)
-  total = 0
-  8.times do |d|
-    cell = raw[PROTO_IDX[d]]
-    next if cell == 3
-    wt = cell == 2 ? 32 : (cell == 0 ? 24 : 9)
-    diff = (d - heading) % 8
-    wt += 30 if diff == 0
-    wt += 14 if diff == 1 || diff == 7
-    weights[d] = wt
-    total += wt
+  # Slight spin perturbation on wall bounce so it never repeats a single closed track
+  if bounced && rng.rand(100) < 35
+    vx, vy = VECS[rng.rand(VECS.length)]
+    vx = -vx if x + vx < 0 || x + vx >= w
+    vy = -vy if y + vy < 0 || y + vy >= h
   end
 
-  if total <= 0
-    puts "STAY"
-    next
-  end
-
-  pick = rng.rand(total)
-  chosen = 0
-  8.times do |d|
-    if pick < weights[d]
-      chosen = d
-      break
-    end
-    pick -= weights[d]
-  end
-
-  heading = chosen
-  cell = raw[PROTO_IDX[chosen]]
-  if energy >= 4 && ((cell == 2 && rng.rand(100) < 55) || rng.rand(100) < 28)
-    puts "DASH #{DIRS[chosen]}"
+  dir = NAMES[[vx, vy]] || "E"
+  if energy >= 4 && rng.rand(100) < 35
+    puts "DASH #{dir}"
   else
-    puts DIRS[chosen]
+    puts dir
   end
 end

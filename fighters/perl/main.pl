@@ -2,6 +2,7 @@
 use strict;
 use warnings;
 
+# Frontier Hugger: seeks edges between own cells and empty/enemy territory
 $| = 1;
 srand(time ^ ($$ * 2654435761));
 
@@ -20,45 +21,37 @@ while (my $line = <STDIN>) {
     my @raw    = (@p[6..9], (@p >= 16 ? @p[12..15] : (3, 3, 3, 3)));
     my $energy = @p >= 12 ? $p[11] : 0;
 
-    my $open_card = grep { $_ == 0 || $_ == 2 } @raw[0..3];
-    if ($energy >= 8 && $open_card >= 2 && rand() < 0.40) {
-        print "BURST\n";
-        next;
-    }
-
-    my @weights = (0) x 8;
-    my $total   = 0;
+    my @frontier;
+    my @fallback;
     for my $d (0..7) {
         my $cell = $raw[$PROTO_IDX[$d]];
         next if $cell == 3;
-        my $wt = ($cell == 2 ? 32 : ($cell == 0 ? 24 : 9));
-        my $diff = ($d - $heading + 8) % 8;
-        $wt += 30 if $diff == 0;
-        $wt += 14 if $diff == 1 || $diff == 7;
-        $weights[$d] = $wt;
-        $total += $wt;
+        push @fallback, $d;
+        my $left  = $raw[$PROTO_IDX[($d + 7) % 8]];
+        my $right = $raw[$PROTO_IDX[($d + 1) % 8]];
+        # Prefer steps into empty/enemy cells that touch our own territory on either flank
+        if (($cell == 0 || $cell == 2) && ($left == 1 || $right == 1)) {
+            push @frontier, $d;
+        }
     }
 
-    if ($total <= 0) {
+    if (@frontier) {
+        $heading = $frontier[int(rand(@frontier))];
+    } elsif (@fallback) {
+        my @open = grep { $raw[$PROTO_IDX[$_]] == 2 || $raw[$PROTO_IDX[$_]] == 0 } @fallback;
+        if (@open && rand() < 0.75) {
+            $heading = $open[int(rand(@open))];
+        } elsif ($raw[$PROTO_IDX[$heading]] == 3 || rand() < 0.30) {
+            $heading = $fallback[int(rand(@fallback))];
+        }
+    } else {
         print "STAY\n";
         next;
     }
 
-    my $pick   = int(rand($total));
-    my $chosen = 0;
-    for my $d (0..7) {
-        if ($pick < $weights[$d]) {
-            $chosen = $d;
-            last;
-        }
-        $pick -= $weights[$d];
-    }
-
-    $heading = $chosen;
-    my $cell = $raw[$PROTO_IDX[$chosen]];
-    if ($energy >= 4 && (($cell == 2 && rand() < 0.50) || rand() < 0.22)) {
-        print "DASH $DIRS[$chosen]\n";
+    if ($energy >= 8 && @frontier >= 2) {
+        print "BURST\n";
     } else {
-        print "$DIRS[$chosen]\n";
+        print "$DIRS[$heading]\n";
     }
 }

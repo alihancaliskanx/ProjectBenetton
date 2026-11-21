@@ -18,16 +18,42 @@ T <tick> <x> <y> <width> <height> <n> <e> <s> <w> <seed> <energy> <ne> <se> <sw>
 
 Neighbor values: `0` empty, `1` own color, `2` enemy color, `3` canvas border.
 
-Each fighter responds on `stdout` with a direction (`N`, `E`, `S`, `W`, `NE`, `NW`, `SE`, `SW`, `STAY`), `DASH <dir>` (costs 4 energy, moves 2 cells), or `BURST` (costs 8 energy, paints a 5-cell cross).
+Each fighter responds on `stdout` with a direction (`N`, `E`, `S`, `W`, `NE`, `NW`, `SE`, `SW`, `STAY`), `DASH <dir>` (costs 4 energy, moves 2 cells), `BURST` (costs 8 energy, paints a 5-cell cross), `JUMP <dx> <dy>` (clamped to ±3), or `WARP <x> <y>` (teleport).
+
+## Elimination and Victory
+
+- **Timed Elimination**: Every `--elim-interval` ticks (default `100`), the active fighter currently in last place (fewest cells, tie-broken by captures then moves) is eliminated and its OS process is terminated.
+- **Wipeout**: Any active fighter reduced to `0` cells after tick `25` is eliminated immediately.
+- **Victory**: The last language standing wins the round. Press `R` to reset the canvas and respawn all 22 language processes.
 
 ## Active Fighter Roster (22 Concurrent Languages)
 
-Alongside the Rust orchestrator, QML desktop UI, SQLite live telemetry process, and Make build layer, 22 distinct languages run simultaneously as fighter processes, each driven by its own native random generator where available:
+Each language implements a distinct behavioral identity using its native random source where available:
 
-- **Compiled / Native**: `x86_64 Assembly (NASM / rdrand)`, `C`, `C++`, `Rust`, `Go`
-- **Managed / VM**: `Java`, `C# (Mono)`, `F# (.NET)`
-- **Scripting / Functional / Data**: `Python`, `JavaScript (Node)`, `TypeScript (Deno)`, `Ruby`, `Perl`, `PHP`, `LuaJIT`, `Scheme (Guile)`, `R`, `Tcl`
-- **Shell & Unix Stream**: `Shell (Bash)`, `AWK (gawk)`, `sed`, `jq`
+| Code | Language | Behavioral Identity |
+| :--- | :--- | :--- |
+| `A` | x86_64 Assembly | Laser Rook (`rdrand`, cardinal 90° beams) |
+| `B` | C | Chess Rook (cardinal corridors + 90° turns) |
+| `C` | Rust | Spiral Fortress (expanding square spirals + `BURST`) |
+| `D` | Go | Chess Bishop (diagonal billiard reflections) |
+| `E` | Python | Teleporter (random `WARP` jumps + pockets) |
+| `F` | Shell (Bash) | Drunkard Walk (`$SRANDOM` chaotic 4-way) |
+| `G` | C++ | Chess Knight (L-shaped `JUMP` leaps) |
+| `H` | Java | Block Stamper (2×2 brick tiles + `BURST`) |
+| `I` | C# | Sawtooth Wave (alternating diagonal zigzags) |
+| `J` | F# | Octagon Spin (smooth 8-way compass loops) |
+| `K` | JavaScript (Node) | Short Blinker (2 steps + 3-cell `JUMP`) |
+| `L` | TypeScript (Deno) | Enemy Hunter (locks on enemies + `DASH`) |
+| `M` | Ruby | Billiard Ball (8-way straight wall ricochets) |
+| `N` | Perl | Frontier Hug (follows territory coastlines) |
+| `O` | PHP | Cross Bomber (charges energy for constant `BURST`) |
+| `P` | LuaJIT | Speed Sprinter (chains `DASH` streaks) |
+| `Q` | Scheme (Guile) | Staircase (strict horizontal/vertical alternation) |
+| `R` | R | Lévy Flight (heavy-tailed short/long flights) |
+| `S` | Tcl | Lawnmower (horizontal scanline sweeps) |
+| `V` | AWK (gawk) | Vertical Scan (vertical column stripes) |
+| `W` | sed | Regex Compass (pure regex stream matcher) |
+| `X` | jq | Diamond Weaver (hollow diagonal diamonds) |
 
 ## Build and Run
 
