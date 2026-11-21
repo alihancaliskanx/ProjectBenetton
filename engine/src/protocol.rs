@@ -5,6 +5,10 @@ use std::sync::mpsc::{self, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
+extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum Direction {
     N,
@@ -166,9 +170,16 @@ impl FighterHandle {
 
     pub fn shutdown(&mut self) {
         self.req_tx.take();
+        if self.pid > 0 {
+            // Terminate child first so worker threads blocked on stdout read_line unblock immediately.
+            unsafe {
+                kill(self.pid as i32, 9);
+            }
+        }
         if let Some(handle) = self.join.take() {
             let _ = handle.join();
         }
+        self.pid = 0;
         self.alive = false;
         self.in_flight = false;
     }
