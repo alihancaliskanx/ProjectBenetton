@@ -30,6 +30,10 @@ ApplicationWindow {
     property var fightersRaw: []
     property var colorByCode: ({})
     property int aliveCount: 0
+    property int elimIn: 0
+    property string dangerCode: ""
+    property string lastEvent: ""
+    property var winner: null
 
     ListModel {
         id: catalogModel
@@ -73,6 +77,10 @@ ApplicationWindow {
         root.gridHeight = data.height || 48
         root.totalCells = data.total_cells || 1
         root.paintedCells = data.painted_cells || 0
+        root.elimIn = data.elim_in || 0
+        root.dangerCode = data.danger_code || ""
+        root.lastEvent = data.last_event || ""
+        root.winner = data.winner || null
         root.gridData = data.grid || ""
 
         var fighters = data.fighters || []
@@ -82,12 +90,14 @@ ApplicationWindow {
         var alive = 0
         for (var i = 0; i < fighters.length; i++) {
             cmap[fighters[i].code] = fighters[i].color
-            if (fighters[i].alive) alive++
+            if (fighters[i].alive && !fighters[i].eliminated) alive++
         }
         root.colorByCode = cmap
         root.aliveCount = alive
 
         var sorted = fighters.slice().sort(function(a, b) {
+            if (!!a.eliminated !== !!b.eliminated) return a.eliminated ? 1 : -1
+            if (a.eliminated && b.eliminated) return (a.rank || 99) - (b.rank || 99)
             if (b.cells !== a.cells) return b.cells - a.cells
             return a.code < b.code ? -1 : 1
         })
@@ -98,9 +108,12 @@ ApplicationWindow {
                 code: f.code,
                 name: f.name,
                 badge: f.badge,
+                role: f.role || "",
                 colorHex: f.color,
                 pid: f.pid,
                 alive: !!f.alive,
+                eliminated: !!f.eliminated,
+                rank: f.rank || 0,
                 status: f.status,
                 cells: f.cells,
                 captures: f.captures || 0,
@@ -211,11 +224,11 @@ ApplicationWindow {
                 Text {
                     text: root.connected
                           ? ("TICK " + root.tick
-                             + "   •   " + ((root.paintedCells * 100.0) / Math.max(1, root.totalCells)).toFixed(1) + "% PAINTED"
                              + "   •   " + root.aliveCount + "/" + root.fightersRaw.length + " LIVE"
+                             + (root.winner ? ("   •   WINNER: " + root.winner.name) : ("   •   ELIM IN " + root.elimIn))
                              + "   •   " + root.tickMs + " ms")
                           : "WAITING FOR ENGINE (" + root.apiBase + ")"
-                    color: root.connected ? "#D7DCE5" : "#FF6B6B"
+                    color: root.winner ? "#FFD166" : (root.connected ? "#D7DCE5" : "#FF6B6B")
                     font.pixelSize: 12
                     font.family: "monospace"
                 }
@@ -345,6 +358,7 @@ ApplicationWindow {
                         ctx.textBaseline = "middle"
                         for (var fIdx = 0; fIdx < fighters.length; fIdx++) {
                             var f = fighters[fIdx]
+                            if (f.eliminated || !f.alive) continue
                             var fx = ox + f.x * cell
                             var fy = oy + f.y * cell
 
@@ -369,6 +383,45 @@ ApplicationWindow {
                         ctx.strokeStyle = "#2E3545"
                         ctx.lineWidth = 1
                         ctx.strokeRect(ox - 0.5, oy - 0.5, boardW + 1, boardH + 1)
+                    }
+                }
+
+                // Winner overlay banner
+                Rectangle {
+                    visible: root.winner !== null
+                    anchors.centerIn: parent
+                    width: Math.min(parent.width - 48, 460)
+                    height: 140
+                    color: "#EE14171D"
+                    border.color: root.winner ? root.winner.color : "#FFD166"
+                    border.width: 3
+                    radius: 6
+
+                    ColumnLayout {
+                        anchors.centerIn: parent
+                        spacing: 8
+
+                        Text {
+                            Layout.alignment: Qt.AlignHCenter
+                            text: "LAST LANGUAGE STANDING"
+                            color: "#8E96A4"
+                            font.pixelSize: 11
+                            font.letterSpacing: 1.6
+                        }
+                        Text {
+                            Layout.alignment: Qt.AlignHCenter
+                            text: root.winner ? (root.winner.name + "  [" + root.winner.role + "]") : ""
+                            color: root.winner ? root.winner.color : "#FFFFFF"
+                            font.pixelSize: 22
+                            font.bold: true
+                        }
+                        Text {
+                            Layout.alignment: Qt.AlignHCenter
+                            text: root.winner ? (root.winner.cells + " px  •  +" + root.winner.captures + " cap   •   Press R for New Match") : ""
+                            color: "#D7DCE5"
+                            font.pixelSize: 12
+                            font.family: "monospace"
+                        }
                     }
                 }
             }
@@ -416,9 +469,10 @@ ApplicationWindow {
                         delegate: Rectangle {
                             width: rosterList.width
                             height: 82
+                            opacity: model.eliminated ? 0.45 : 1.0
                             color: "#1B1F28"
-                            border.color: "#272D3B"
-                            border.width: 1
+                            border.color: (!model.eliminated && model.code === root.dangerCode) ? "#E63946" : "#272D3B"
+                            border.width: (!model.eliminated && model.code === root.dangerCode) ? 2 : 1
                             radius: 3
 
                             // Left color swatch bar
@@ -459,9 +513,9 @@ ApplicationWindow {
                                     }
 
                                     Text {
-                                        text: model.name
+                                        text: model.role ? (model.name + " · " + model.role) : model.name
                                         color: "#F0F3F8"
-                                        font.pixelSize: 13
+                                        font.pixelSize: 12
                                         font.bold: true
                                         elide: Text.ElideRight
                                         Layout.fillWidth: true
@@ -504,8 +558,10 @@ ApplicationWindow {
                                 RowLayout {
                                     Layout.fillWidth: true
                                     Text {
-                                        text: "PID " + model.pid + "  •  " + model.status
-                                        color: "#8A93A5"
+                                        text: model.eliminated
+                                              ? ("#" + model.rank + " " + model.status)
+                                              : ("PID " + model.pid + (model.code === root.dangerCode ? "  •  AT RISK" : "  •  " + model.status))
+                                        color: (!model.eliminated && model.code === root.dangerCode) ? "#FF6B6B" : "#8A93A5"
                                         font.pixelSize: 10
                                         font.family: "monospace"
                                     }

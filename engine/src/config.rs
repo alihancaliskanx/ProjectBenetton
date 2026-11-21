@@ -7,6 +7,7 @@ pub struct FighterSpec {
     pub name: String,
     pub badge: String,
     pub color: String,
+    pub role: String,
     pub command: Vec<String>,
 }
 
@@ -21,9 +22,9 @@ pub fn load_roster(path: &Path) -> Result<Vec<FighterSpec>, String> {
             continue;
         }
         let parts: Vec<&str> = trimmed.split('|').map(|s| s.trim()).collect();
-        if parts.len() != 5 {
+        if parts.len() != 5 && parts.len() != 6 {
             return Err(format!(
-                "{}:{}: expected 5 fields (code|name|badge|color|command)",
+                "{}:{}: expected 5 or 6 fields (code|name|badge|color|[role|]command)",
                 path.display(),
                 line_no + 1
             ));
@@ -33,7 +34,12 @@ pub fn load_roster(path: &Path) -> Result<Vec<FighterSpec>, String> {
             .next()
             .filter(|_| chars.next().is_none())
             .ok_or_else(|| format!("{}:{}: code must be a single character", path.display(), line_no + 1))?;
-        let command: Vec<String> = parts[4].split_whitespace().map(str::to_string).collect();
+        let (role, cmd_str) = if parts.len() == 6 {
+            (parts[4].to_string(), parts[5])
+        } else {
+            ("Roamer".to_string(), parts[4])
+        };
+        let command: Vec<String> = cmd_str.split_whitespace().map(str::to_string).collect();
         if command.is_empty() {
             return Err(format!("{}:{}: empty command", path.display(), line_no + 1));
         }
@@ -42,6 +48,7 @@ pub fn load_roster(path: &Path) -> Result<Vec<FighterSpec>, String> {
             name: parts[1].to_string(),
             badge: parts[2].to_string(),
             color: parts[3].to_string(),
+            role,
             command,
         });
     }

@@ -34,6 +34,7 @@ struct Options {
     width: usize,
     height: usize,
     tick_ms: u64,
+    elim_interval: u64,
     max_ticks: Option<u64>,
 }
 
@@ -45,6 +46,7 @@ fn parse_args() -> Options {
         width: 96,
         height: 64,
         tick_ms: 80,
+        elim_interval: 100,
         max_ticks: None,
     };
 
@@ -86,6 +88,12 @@ fn parse_args() -> Options {
                 }
                 i += 2;
             }
+            "--elim-interval" if i + 1 < args.len() => {
+                if let Ok(v) = args[i + 1].parse() {
+                    opts.elim_interval = v;
+                }
+                i += 2;
+            }
             "--max-ticks" if i + 1 < args.len() => {
                 if let Ok(v) = args[i + 1].parse() {
                     opts.max_ticks = Some(v);
@@ -113,22 +121,29 @@ fn main() {
         }
     };
 
-    let mut world = World::new(opts.width, opts.height, &specs);
+    let mut world = World::new(opts.width, opts.height, opts.elim_interval, &specs);
     let (event_tx, event_rx) = mpsc::channel::<WorkerEvent>();
     let (cmd_tx, cmd_rx) = mpsc::channel::<ControlCmd>();
     let shutdown = Arc::new(AtomicBool::new(false));
 
-    let mut handles: Vec<FighterHandle> = specs
-        .iter()
-        .enumerate()
-        .map(|(idx, spec)| FighterHandle::spawn(idx, spec, event_tx.clone()))
-        .collect();
+    let spawn_all = |specs: &[config::FighterSpec],
+                     event_tx: &mpsc::Sender<WorkerEvent>,
+                     world: &mut World|
+     -> Vec<FighterHandle> {
+        let handles: Vec<FighterHandle> = specs
+            .iter()
+            .enumerate()
+            .map(|(idx, spec)| FighterHandle::spawn(idx, spec, event_tx.clone()))
+            .collect();
+        for (idx, h) in handles.iter().enumerate() {
+            world.fighters[idx].pid = h.pid;
+            world.fighters[idx].alive = h.alive;
+            world.fighters[idx].status = if h.alive { "ALIVE" } else { "SPAWN_ERR" };
+        }
+        handles
+    };
 
-    for (idx, h) in handles.iter().enumerate() {
-        world.fighters[idx].pid = h.pid;
-        world.fighters[idx].alive = h.alive;
-        world.fighters[idx].status = if h.alive { "ALIVE" } else { "SPAWN_ERR" };
-    }
+    let mut handles = spawn_all(&specs, &event_tx, &mut world);
 
     let mut paused = false;
     let mut tick_ms = opts.tick_ms.clamp(20, 500);
@@ -169,7 +184,15 @@ fn main() {
                 ControlCmd::Pause => paused = true,
                 ControlCmd::Resume => paused = false,
                 ControlCmd::Toggle => paused = !paused,
-                ControlCmd::Reset => world.reset_positions(),
+                ControlCmd::Reset => {
+                    for h in &mut handles {
+                        h.shutdown();
+                    }
+                    while event_rx.try_recv().is_ok() {}
+                    world.reset_positions();
+                    handles = spawn_all(&specs, &event_tx, &mut world);
+                    paused = false;
+                }
                 ControlCmd::Faster => tick_ms = tick_ms.saturating_sub(15).max(20),
                 ControlCmd::Slower => tick_ms = (tick_ms + 15).min(500),
                 ControlCmd::Shutdown => shutdown.store(true, Ordering::SeqCst),
@@ -180,7 +203,7 @@ fn main() {
             break;
         }
 
-        if paused {
+        if paused || world.winner_idx.is_some() {
             if let Ok(mut guard) = snapshot.lock() {
                 *guard = world.to_json(paused, tick_ms);
             }
@@ -194,7 +217,7 @@ fn main() {
 
         let mut expected = 0usize;
         for idx in 0..handles.len() {
-            if !handles[idx].alive {
+            if !handles[idx].alive || world.fighters[idx].eliminated {
                 continue;
             }
             if !handles[idx].in_flight {
@@ -270,13 +293,54 @@ fn main() {
         }
 
         world.recount_cells();
-        if world.tick % 20 == 0 {
+
+        // Eliminate any fighter wiped down to 0 cells after the opening grace period.
+        if world.tick >= 25 && world.active_count() > 1 {
+            let zeroed: Vec<usize> = world
+                .fighters
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| !f.eliminated && f.alive && f.cells == 0)
+                .map(|(i, _)| i)
+                .collect();
+            for idx in zeroed {
+                if world.active_count() <= 1 {
+                    break;
+                }
+                handles[idx].shutdown();
+                world.mark_eliminated(idx, "WIPED_OUT");
+                eprintln!("[engine] {}", world.last_event);
+            }
+        }
+
+        // Timed elimination: remove the active fighter currently in last place.
+        if world.elim_interval > 0 && world.tick >= world.next_elim_tick {
+            if world.active_count() > 1 {
+                if let Some(loser) = world.pick_last_place() {
+                    handles[loser].shutdown();
+                    world.mark_eliminated(loser, "ELIMINATED");
+                    eprintln!("[engine] {}", world.last_event);
+                }
+            }
+            world.next_elim_tick = world.tick + world.elim_interval;
+        }
+
+        if let Some(w) = world.check_winner() {
+            eprintln!("[engine] {}", world.last_event);
+            let _ = w;
+        }
+
+        if world.tick % 20 == 0 || world.winner_idx.is_some() {
             if let Some(ref mut db) = telemetry_db {
                 db.record(&world);
             }
         }
         if let Ok(mut guard) = snapshot.lock() {
             *guard = world.to_json(paused, tick_ms);
+        }
+
+        if world.winner_idx.is_some() && opts.max_ticks.is_some() {
+            break;
         }
 
         if let Some(max_t) = opts.max_ticks {

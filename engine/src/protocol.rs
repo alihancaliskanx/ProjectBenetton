@@ -54,6 +54,8 @@ pub enum Action {
     Move(Direction),
     Dash(Direction),
     Burst,
+    Jump(isize, isize),
+    Warp(usize, usize),
 }
 
 impl Action {
@@ -65,6 +67,16 @@ impl Action {
             "DASH" => {
                 let dir_tok = parts.next().unwrap_or("");
                 Action::Dash(Direction::parse(dir_tok))
+            }
+            "JUMP" => {
+                let dx = parts.next().and_then(|s| s.parse::<isize>().ok()).unwrap_or(0).clamp(-3, 3);
+                let dy = parts.next().and_then(|s| s.parse::<isize>().ok()).unwrap_or(0).clamp(-3, 3);
+                Action::Jump(dx, dy)
+            }
+            "WARP" => {
+                let wx = parts.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+                let wy = parts.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+                Action::Warp(wx, wy)
             }
             _ => Action::Move(Direction::parse(&first)),
         }
