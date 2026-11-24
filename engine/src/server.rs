@@ -1,3 +1,4 @@
+use crate::config::{Ability, Behavior};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -5,6 +6,22 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+
+#[derive(Clone, Debug)]
+pub struct FighterSelection {
+    pub code: char,
+    pub behavior: Behavior,
+    pub ability: Ability,
+}
+
+#[derive(Clone, Debug)]
+pub struct MatchConfig {
+    pub selections: Vec<FighterSelection>,
+    pub width: Option<usize>,
+    pub height: Option<usize>,
+    pub tick_ms: Option<u64>,
+    pub elim_interval: Option<u64>,
+}
 
 #[derive(Debug)]
 pub enum ControlCmd {
@@ -14,6 +31,8 @@ pub enum ControlCmd {
     Reset,
     Faster,
     Slower,
+    Lobby,
+    StartMatch(MatchConfig),
     Shutdown,
 }
 
@@ -52,7 +71,7 @@ fn handle_connection(
     cmd_tx: &Sender<ControlCmd>,
 ) {
     let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-    let mut buf = [0u8; 1024];
+    let mut buf = [0u8; 4096];
     let n = match stream.read(&mut buf) {
         Ok(n) if n > 0 => n,
         _ => return,
@@ -67,6 +86,24 @@ fn handle_connection(
     } else if path == "/state" {
         let json = snapshot.lock().map(|g| g.clone()).unwrap_or_else(|_| "{}".to_string());
         ("200 OK", json)
+    } else if let Some(query) = path.strip_prefix("/start?") {
+        match parse_start_query(query) {
+            Ok(cfg) => {
+                let _ = cmd_tx.send(ControlCmd::StartMatch(cfg));
+                ("200 OK", "{\"ok\":true}".to_string())
+            }
+            Err(msg) => ("400 Bad Request", format!("{{\"error\":\"{}\"}}", msg)),
+        }
+    } else if path == "/start" {
+        let cfg = MatchConfig {
+            selections: Vec::new(),
+            width: None,
+            height: None,
+            tick_ms: None,
+            elim_interval: None,
+        };
+        let _ = cmd_tx.send(ControlCmd::StartMatch(cfg));
+        ("200 OK", "{\"ok\":true}".to_string())
     } else if let Some(query) = path.strip_prefix("/control?") {
         let cmd = match query {
             "action=pause" => Some(ControlCmd::Pause),
@@ -75,6 +112,7 @@ fn handle_connection(
             "action=reset" => Some(ControlCmd::Reset),
             "action=faster" => Some(ControlCmd::Faster),
             "action=slower" => Some(ControlCmd::Slower),
+            "action=lobby" => Some(ControlCmd::Lobby),
             "action=shutdown" => Some(ControlCmd::Shutdown),
             _ => None,
         };
@@ -96,4 +134,63 @@ fn handle_connection(
     );
     let _ = stream.write_all(response.as_bytes());
     let _ = stream.flush();
+}
+
+fn parse_start_query(query: &str) -> Result<MatchConfig, &'static str> {
+    let mut cfg = MatchConfig {
+        selections: Vec::new(),
+        width: None,
+        height: None,
+        tick_ms: None,
+        elim_interval: None,
+    };
+
+    for pair in query.split('&') {
+        let Some((k, v)) = pair.split_once('=') else {
+            continue;
+        };
+        match k {
+            "fighters" => {
+                for item in v.split(',').filter(|s| !s.is_empty()) {
+                    let parts: Vec<&str> = item.split(':').collect();
+                    let Some(code) = parts.first().and_then(|s| s.chars().next()) else {
+                        continue;
+                    };
+                    let behavior = parts.get(1).map(|s| Behavior::parse(s)).unwrap_or(Behavior::Native);
+                    let ability = parts.get(2).map(|s| Ability::parse(s)).unwrap_or(Ability::None);
+                    cfg.selections.push(FighterSelection {
+                        code,
+                        behavior,
+                        ability,
+                    });
+                }
+            }
+            "width" => {
+                if let Ok(w) = v.parse::<usize>() {
+                    cfg.width = Some(w.clamp(48, 160));
+                }
+            }
+            "height" => {
+                if let Ok(h) = v.parse::<usize>() {
+                    cfg.height = Some(h.clamp(32, 120));
+                }
+            }
+            "tick_ms" => {
+                if let Ok(t) = v.parse::<u64>() {
+                    cfg.tick_ms = Some(t.clamp(20, 500));
+                }
+            }
+            "elim" | "elim_interval" => {
+                if let Ok(e) = v.parse::<u64>() {
+                    cfg.elim_interval = Some(e.min(1000));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if !cfg.selections.is_empty() && cfg.selections.len() < 2 {
+        return Err("select at least 2 fighters");
+    }
+    Ok(cfg)
 }

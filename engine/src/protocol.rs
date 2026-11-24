@@ -1,4 +1,4 @@
-use crate::config::FighterSpec;
+use crate::config::{FighterSpec, WireMode};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
@@ -10,7 +10,7 @@ extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
     N,
     E,
@@ -24,6 +24,19 @@ pub enum Direction {
 }
 
 impl Direction {
+    pub fn from_index(idx: usize) -> Self {
+        match idx % 8 {
+            0 => Direction::N,
+            1 => Direction::E,
+            2 => Direction::S,
+            3 => Direction::W,
+            4 => Direction::NE,
+            5 => Direction::SE,
+            6 => Direction::SW,
+            _ => Direction::NW,
+        }
+    }
+
     pub fn parse(line: &str) -> Self {
         let token = line.split_whitespace().next().unwrap_or("");
         match token.to_ascii_uppercase().as_str() {
@@ -61,14 +74,34 @@ pub enum Action {
     Burst,
     Jump(isize, isize),
     Warp(usize, usize),
+    Special,
 }
 
 impl Action {
+    pub fn parse_for_wire(wire: WireMode, line: &str) -> Self {
+        match wire {
+            WireMode::Bc | WireMode::Dc => Self::parse_numeric(line),
+            WireMode::Std | WireMode::M4 | WireMode::Sql => Self::parse(line),
+        }
+    }
+
+    fn parse_numeric(line: &str) -> Self {
+        let tok = line.split_whitespace().next().unwrap_or("9");
+        match tok.parse::<i32>() {
+            Ok(n) if (0..=7).contains(&n) => Action::Move(Direction::from_index(n as usize)),
+            Ok(8) => Action::Burst,
+            Ok(n) if (10..=17).contains(&n) => Action::Dash(Direction::from_index((n - 10) as usize)),
+            Ok(18) => Action::Special,
+            _ => Action::Move(Direction::Stay),
+        }
+    }
+
     pub fn parse(line: &str) -> Self {
         let mut parts = line.split_whitespace();
         let first = parts.next().unwrap_or("").to_ascii_uppercase();
         match first.as_str() {
             "BURST" => Action::Burst,
+            "SPECIAL" => Action::Special,
             "DASH" => {
                 let dir_tok = parts.next().unwrap_or("");
                 Action::Dash(Direction::parse(dir_tok))
@@ -85,6 +118,41 @@ impl Action {
             }
             _ => Action::Move(Direction::parse(&first)),
         }
+    }
+}
+
+pub fn format_tick_message(
+    wire: WireMode,
+    tick: u64,
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+    nb: [u8; 8],
+    seed: u32,
+    energy: u8,
+) -> String {
+    match wire {
+        WireMode::Std => format!(
+            "T {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+            tick, x, y, width, height, nb[0], nb[1], nb[2], nb[3], seed, energy, nb[4], nb[5], nb[6], nb[7]
+        ),
+        WireMode::Bc => format!(
+            "f({},{},{},{},{},{},{},{},{},{},{},{},{},{},{})\n",
+            tick, x, y, width, height, nb[0], nb[1], nb[2], nb[3], seed, energy, nb[4], nb[5], nb[6], nb[7]
+        ),
+        WireMode::Dc => format!(
+            "{} {} {} {} {} {} {} lfx\n",
+            tick, nb[0], nb[1], nb[2], nb[3], seed, energy
+        ),
+        WireMode::M4 => format!(
+            "T({},{},{},{},{},{},{},{},{},{},{},{},{},{},{})\n",
+            tick, x, y, width, height, nb[0], nb[1], nb[2], nb[3], seed, energy, nb[4], nb[5], nb[6], nb[7]
+        ),
+        WireMode::Sql => format!(
+            "UPDATE inp SET tick={},x={},y={},w={},h={},n={},e={},s={},wd={},seed={},energy={},ne={},se={},sw={},nw={} WHERE id=1; SELECT move FROM next_move;\n",
+            tick, x, y, width, height, nb[0], nb[1], nb[2], nb[3], seed, energy, nb[4], nb[5], nb[6], nb[7]
+        ),
     }
 }
 
@@ -140,9 +208,10 @@ impl FighterHandle {
         let pid = child.id();
         let (req_tx, req_rx) = mpsc::channel::<String>();
         let name = spec.name.clone();
+        let wire = spec.wire;
 
         let join = thread::spawn(move || {
-            run_worker_loop(idx, &name, &mut child, req_rx, event_tx);
+            run_worker_loop(idx, &name, wire, &mut child, req_rx, event_tx);
             let _ = child.kill();
             let _ = child.wait();
         });
@@ -197,6 +266,7 @@ impl Drop for FighterHandle {
 fn run_worker_loop(
     idx: usize,
     name: &str,
+    wire: WireMode,
     child: &mut Child,
     req_rx: mpsc::Receiver<String>,
     event_tx: Sender<WorkerEvent>,
@@ -224,30 +294,36 @@ fn run_worker_loop(
             let _ = event_tx.send(WorkerEvent::Exited { idx, reason: "PIPE_CLOSED" });
             return;
         }
-        response.clear();
-        match reader.read_line(&mut response) {
-            Ok(0) => {
-                let _ = event_tx.send(WorkerEvent::Exited { idx, reason: "EOF" });
-                return;
-            }
-            Ok(_) => {
-                let latency_us = start.elapsed().as_micros() as u64;
-                let action = Action::parse(&response);
-                if event_tx
-                    .send(WorkerEvent::Move {
-                        idx,
-                        action,
-                        latency_us,
-                    })
-                    .is_err()
-                {
+        loop {
+            response.clear();
+            match reader.read_line(&mut response) {
+                Ok(0) => {
+                    let _ = event_tx.send(WorkerEvent::Exited { idx, reason: "EOF" });
                     return;
                 }
-            }
-            Err(e) => {
-                eprintln!("[engine] read error from {}: {}", name, e);
-                let _ = event_tx.send(WorkerEvent::Exited { idx, reason: "READ_ERR" });
-                return;
+                Ok(_) => {
+                    if response.trim().is_empty() {
+                        continue;
+                    }
+                    let latency_us = start.elapsed().as_micros() as u64;
+                    let action = Action::parse_for_wire(wire, &response);
+                    if event_tx
+                        .send(WorkerEvent::Move {
+                            idx,
+                            action,
+                            latency_us,
+                        })
+                        .is_err()
+                    {
+                        return;
+                    }
+                    break;
+                }
+                Err(e) => {
+                    eprintln!("[engine] read error from {}: {}", name, e);
+                    let _ = event_tx.send(WorkerEvent::Exited { idx, reason: "READ_ERR" });
+                    return;
+                }
             }
         }
     }

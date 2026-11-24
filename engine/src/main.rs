@@ -4,10 +4,10 @@ mod protocol;
 mod server;
 mod telemetry;
 
-use config::load_roster;
-use grid::World;
-use protocol::{Action, FighterHandle, WorkerEvent};
-use server::{start_http_server, ControlCmd};
+use config::{load_roster, FighterSpec};
+use grid::{MatchPhase, World};
+use protocol::{format_tick_message, Action, FighterHandle, WorkerEvent};
+use server::{start_http_server, ControlCmd, MatchConfig};
 use std::env;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,6 +36,7 @@ struct Options {
     tick_ms: u64,
     elim_interval: u64,
     max_ticks: Option<u64>,
+    auto_start: bool,
 }
 
 fn parse_args() -> Options {
@@ -48,6 +49,7 @@ fn parse_args() -> Options {
         tick_ms: 80,
         elim_interval: 100,
         max_ticks: None,
+        auto_start: false,
     };
 
     let args: Vec<String> = env::args().collect();
@@ -97,13 +99,38 @@ fn parse_args() -> Options {
             "--max-ticks" if i + 1 < args.len() => {
                 if let Ok(v) = args[i + 1].parse() {
                     opts.max_ticks = Some(v);
+                    opts.auto_start = true;
                 }
                 i += 2;
+            }
+            "--auto-start" => {
+                opts.auto_start = true;
+                i += 1;
             }
             _ => i += 1,
         }
     }
     opts
+}
+
+fn select_specs(catalog: &[FighterSpec], cfg: &MatchConfig) -> Vec<FighterSpec> {
+    if cfg.selections.is_empty() {
+        return catalog.to_vec();
+    }
+    let mut out = Vec::with_capacity(cfg.selections.len());
+    for sel in &cfg.selections {
+        if let Some(base) = catalog.iter().find(|s| s.code == sel.code) {
+            let mut spec = base.clone();
+            spec.behavior = sel.behavior;
+            spec.ability = sel.ability;
+            out.push(spec);
+        }
+    }
+    if out.len() < 2 {
+        catalog.to_vec()
+    } else {
+        out
+    }
 }
 
 fn main() {
@@ -113,7 +140,7 @@ fn main() {
     }
 
     let opts = parse_args();
-    let specs = match load_roster(&opts.roster_path) {
+    let catalog_specs = match load_roster(&opts.roster_path) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("[engine] {}", e);
@@ -121,12 +148,13 @@ fn main() {
         }
     };
 
-    let mut world = World::new(opts.width, opts.height, opts.elim_interval, &specs);
+    let mut world = World::new_lobby(opts.width, opts.height, opts.elim_interval);
+    let mut active_specs: Vec<FighterSpec> = catalog_specs.clone();
     let (event_tx, event_rx) = mpsc::channel::<WorkerEvent>();
     let (cmd_tx, cmd_rx) = mpsc::channel::<ControlCmd>();
     let shutdown = Arc::new(AtomicBool::new(false));
 
-    let spawn_all = |specs: &[config::FighterSpec],
+    let spawn_all = |specs: &[FighterSpec],
                      event_tx: &mpsc::Sender<WorkerEvent>,
                      world: &mut World|
      -> Vec<FighterHandle> {
@@ -138,16 +166,22 @@ fn main() {
         for (idx, h) in handles.iter().enumerate() {
             world.fighters[idx].pid = h.pid;
             world.fighters[idx].alive = h.alive;
-            world.fighters[idx].status = if h.alive { "ALIVE" } else { "SPAWN_ERR" };
+            world.fighters[idx].status = if h.alive { "WARMING" } else { "SPAWN_ERR" };
         }
         handles
     };
 
-    let mut handles = spawn_all(&specs, &event_tx, &mut world);
+    let mut handles: Vec<FighterHandle> = Vec::new();
+    let mut warmup_started = Instant::now();
+    if opts.auto_start {
+        world.configure_match(opts.width, opts.height, opts.elim_interval, &active_specs);
+        handles = spawn_all(&active_specs, &event_tx, &mut world);
+        warmup_started = Instant::now();
+    }
 
     let mut paused = false;
     let mut tick_ms = opts.tick_ms.clamp(20, 500);
-    let snapshot = Arc::new(Mutex::new(world.to_json(paused, tick_ms)));
+    let snapshot = Arc::new(Mutex::new(world.to_json(paused, tick_ms, &catalog_specs)));
 
     let server_handle = match start_http_server(
         opts.bind_addr.clone(),
@@ -171,11 +205,12 @@ fn main() {
     }
 
     eprintln!(
-        "[engine] running on http://{} ({}x{}, {} fighters)",
+        "[engine] running on http://{} ({}x{}, {} roster languages, phase={})",
         opts.bind_addr,
         opts.width,
         opts.height,
-        specs.len()
+        catalog_specs.len(),
+        world.phase.as_str()
     );
 
     while !SIGNAL_STOP.load(Ordering::Relaxed) && !shutdown.load(Ordering::Relaxed) {
@@ -184,13 +219,45 @@ fn main() {
                 ControlCmd::Pause => paused = true,
                 ControlCmd::Resume => paused = false,
                 ControlCmd::Toggle => paused = !paused,
+                ControlCmd::Lobby => {
+                    for h in &mut handles {
+                        h.shutdown();
+                    }
+                    handles.clear();
+                    while event_rx.try_recv().is_ok() {}
+                    world.enter_lobby();
+                    paused = false;
+                }
+                ControlCmd::StartMatch(cfg) => {
+                    for h in &mut handles {
+                        h.shutdown();
+                    }
+                    handles.clear();
+                    while event_rx.try_recv().is_ok() {}
+                    if let Some(t) = cfg.tick_ms {
+                        tick_ms = t.clamp(20, 500);
+                    }
+                    let w = cfg.width.unwrap_or(world.width);
+                    let h = cfg.height.unwrap_or(world.height);
+                    let elim = cfg.elim_interval.unwrap_or(world.elim_interval);
+                    active_specs = select_specs(&catalog_specs, &cfg);
+                    world.configure_match(w, h, elim, &active_specs);
+                    handles = spawn_all(&active_specs, &event_tx, &mut world);
+                    warmup_started = Instant::now();
+                    paused = false;
+                }
                 ControlCmd::Reset => {
                     for h in &mut handles {
                         h.shutdown();
                     }
+                    handles.clear();
                     while event_rx.try_recv().is_ok() {}
+                    if active_specs.is_empty() {
+                        active_specs = catalog_specs.clone();
+                    }
                     world.reset_positions();
-                    handles = spawn_all(&specs, &event_tx, &mut world);
+                    handles = spawn_all(&active_specs, &event_tx, &mut world);
+                    warmup_started = Instant::now();
                     paused = false;
                 }
                 ControlCmd::Faster => tick_ms = tick_ms.saturating_sub(15).max(20),
@@ -203,44 +270,113 @@ fn main() {
             break;
         }
 
-        if paused || world.winner_idx.is_some() {
+        if world.phase == MatchPhase::Lobby || paused || world.phase == MatchPhase::Finished {
             if let Ok(mut guard) = snapshot.lock() {
-                *guard = world.to_json(paused, tick_ms);
+                *guard = world.to_json(paused, tick_ms, &catalog_specs);
             }
             thread::sleep(Duration::from_millis(25));
+            continue;
+        }
+
+        if world.phase == MatchPhase::Warmup {
+            for idx in 0..handles.len() {
+                if !handles[idx].alive || world.fighters[idx].eliminated || world.fighters[idx].ready {
+                    continue;
+                }
+                if !handles[idx].in_flight {
+                    let nb = world.all_neighbor_codes(idx);
+                    let seed = world.next_seed();
+                    let f = &world.fighters[idx];
+                    let msg = format_tick_message(
+                        f.spec.wire,
+                        0,
+                        f.x,
+                        f.y,
+                        world.width,
+                        world.height,
+                        nb,
+                        seed,
+                        f.energy,
+                    );
+                    if !handles[idx].send_tick(msg) {
+                        world.fighters[idx].alive = false;
+                        world.fighters[idx].status = "DEAD";
+                    }
+                }
+            }
+
+            let warmup_deadline = Instant::now() + Duration::from_millis(40);
+            while let Ok(ev) = event_rx.recv_timeout(warmup_deadline.saturating_duration_since(Instant::now())) {
+                match ev {
+                    WorkerEvent::Move { idx, latency_us, .. } => {
+                        if idx < handles.len() {
+                            handles[idx].in_flight = false;
+                            world.fighters[idx].ready = true;
+                            world.fighters[idx].latency_us = latency_us;
+                            world.fighters[idx].status = "READY";
+                        }
+                    }
+                    WorkerEvent::Exited { idx, reason } => {
+                        if idx < handles.len() {
+                            handles[idx].in_flight = false;
+                            handles[idx].alive = false;
+                            world.fighters[idx].alive = false;
+                            world.fighters[idx].status = reason;
+                        }
+                    }
+                }
+                if Instant::now() >= warmup_deadline {
+                    break;
+                }
+            }
+
+            let elapsed_ms = warmup_started.elapsed().as_millis() as u64;
+            world.warmup_left_ms = 3000u64.saturating_sub(elapsed_ms);
+            let (ready, total) = world.ready_counts();
+            if (total > 0 && ready >= total) || world.warmup_left_ms == 0 {
+                world.phase = MatchPhase::Running;
+                world.warmup_left_ms = 0;
+                for f in &mut world.fighters {
+                    if f.alive && !f.eliminated {
+                        f.status = "ALIVE";
+                    }
+                }
+                world.last_event = format!("Match started ({} languages ready)", total);
+            }
+
+            if let Ok(mut guard) = snapshot.lock() {
+                *guard = world.to_json(paused, tick_ms, &catalog_specs);
+            }
             continue;
         }
 
         let tick_start = Instant::now();
         let tick_budget = Duration::from_millis(tick_ms);
         world.tick += 1;
+        world.begin_tick_timers();
 
         let mut expected = 0usize;
         for idx in 0..handles.len() {
             if !handles[idx].alive || world.fighters[idx].eliminated {
                 continue;
             }
+            if world.fighters[idx].frozen_ticks > 0 {
+                continue;
+            }
             if !handles[idx].in_flight {
                 let nb = world.all_neighbor_codes(idx);
                 let seed = world.next_seed();
                 let f = &world.fighters[idx];
-                let msg = format!(
-                    "T {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                let msg = format_tick_message(
+                    f.spec.wire,
                     world.tick,
                     f.x,
                     f.y,
                     world.width,
                     world.height,
-                    nb[0],
-                    nb[1],
-                    nb[2],
-                    nb[3],
+                    nb,
                     seed,
                     f.energy,
-                    nb[4],
-                    nb[5],
-                    nb[6],
-                    nb[7]
                 );
                 if handles[idx].send_tick(msg) {
                     expected += 1;
@@ -269,7 +405,9 @@ fn main() {
                 }) => {
                     handles[idx].in_flight = false;
                     world.fighters[idx].latency_us = latency_us;
-                    world.fighters[idx].status = "ALIVE";
+                    if world.fighters[idx].frozen_ticks == 0 {
+                        world.fighters[idx].status = "ALIVE";
+                    }
                     pending_actions.push((idx, action));
                     expected = expected.saturating_sub(1);
                 }
@@ -336,7 +474,7 @@ fn main() {
             }
         }
         if let Ok(mut guard) = snapshot.lock() {
-            *guard = world.to_json(paused, tick_ms);
+            *guard = world.to_json(paused, tick_ms, &catalog_specs);
         }
 
         if world.winner_idx.is_some() && opts.max_ticks.is_some() {

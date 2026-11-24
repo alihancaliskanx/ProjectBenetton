@@ -1,0 +1,35 @@
+# Stack Bouncer: reverse Polish notation dc fighter
+# Input pushed before lfx (left to right -> top is energy): tick n e s w seed energy
+# Registers: g = rng state, d = current dir (0..3), k = step counter
+31337 sg
+0 sd
+0 sk
+
+# Try next direction cyclically if blocked
+[ld 1 + 4 % sd] sv
+[ld 1 + 4 % sd ld ;a 3 =v] su
+[ld 1 + 4 % sd ld ;a 3 =u] sr
+
+# Pick fresh direction from rng
+[0 sk lg 4 % sd ld ;a 3 =r] sp
+
+# Emit BURST (8) if rng%4==0
+[8 p c 3 Q] sy
+[lg 4 % 0 =y] sb
+
+# Emit DASH (10+dir) if rng%3==0
+[ld 10 + p c 3 Q] sz
+[lg 3 % 0 =z] sm
+
+# Main macro f
+[
+  sE sS sW sB sA sN sT
+  lg 1664525 * 1013904223 + lS + lT + 65536 % sg
+  lN 0:a lA 1:a lB 2:a lW 3:a
+  lk 1 + sk
+  ld ;a 3 =p
+  lk 6 !>p
+  lE 8 !<b
+  lE 4 !<m
+  ld p c
+] sf

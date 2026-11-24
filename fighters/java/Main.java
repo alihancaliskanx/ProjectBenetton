@@ -52,9 +52,9 @@ public class Main {
                 if (nb[shiftDir] == 3) {
                     shiftDir = pickOpen(nb, rng);
                 }
-                cmd = CARD[shiftDir];
+                cmd = (energy >= 4 && phase == 4) ? ("DASH " + CARD[shiftDir]) : CARD[shiftDir];
                 phase++;
-                if (phase >= 6) {
+                if (phase >= 7) {
                     phase = 0;
                     shiftDir = pickOpen(nb, rng);
                 }

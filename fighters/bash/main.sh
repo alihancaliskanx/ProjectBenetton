@@ -14,9 +14,13 @@ while read -r _ tick x y w h n e s wd seed energy _rest; do
         continue
     fi
 
+    fresh=()
     valid=()
     for d in 0 1 2 3; do
-        (( nb[d] != 3 )) && valid+=("$d")
+        if (( nb[d] != 3 )); then
+            valid+=("$d")
+            (( nb[d] == 0 || nb[d] == 2 )) && fresh+=("$d")
+        fi
     done
 
     if (( ${#valid[@]} == 0 )); then
@@ -24,6 +28,14 @@ while read -r _ tick x y w h n e s wd seed energy _rest; do
         continue
     fi
 
-    chosen=${valid[SRANDOM % ${#valid[@]}]}
-    printf '%s\n' "${dirs[chosen]}"
+    if (( ${#fresh[@]} > 0 && (SRANDOM % 100) < 70 )); then
+        chosen=${fresh[SRANDOM % ${#fresh[@]}]}
+    else
+        chosen=${valid[SRANDOM % ${#valid[@]}]}
+    fi
+    if (( en >= 4 && (SRANDOM % 100) < 30 )); then
+        printf 'DASH %s\n' "${dirs[chosen]}"
+    else
+        printf '%s\n' "${dirs[chosen]}"
+    fi
 done
